@@ -22,7 +22,7 @@ VOICES = {
 }
 
 DEFAULT_VOICE = "pt-BR-AntonioNeural"
-MAX_CHARS = 2600
+MAX_CHARS = 1200
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 # Altere para True se quiser que leia "Versículo 1..."
@@ -234,7 +234,7 @@ def tts():
             )
 
             arquivos_partes.append(arq.name)
-            time.sleep(0.7)
+            time.sleep(1.2)
 
         unido_tmp = tempfile.NamedTemporaryFile(
             suffix=".mp3",
