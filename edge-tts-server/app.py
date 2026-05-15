@@ -236,15 +236,8 @@ def tts():
             arquivos_partes.append(arq.name)
             time.sleep(1.2)
 
-        unido_tmp = tempfile.NamedTemporaryFile(
-            suffix=".mp3",
-            delete=False
-        )
-        unido = unido_tmp.name
-        unido_tmp.close()
 
-        unir_mp3(arquivos_partes, unido)
-        comprimir_mp3(unido, arquivo_final)
+unir_mp3(arquivos_partes, arquivo_final)
 
         return send_file(arquivo_final, mimetype="audio/mpeg")
 
