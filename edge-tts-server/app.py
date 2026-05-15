@@ -3,94 +3,134 @@ import edge_tts
 import hashlib
 import os
 import asyncio
+import tempfile
+import subprocess
+import imageio_ffmpeg
 
 app = Flask(__name__)
 
 CACHE_DIR = "cache"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
-DEFAULT_VOICE = "pt-BR-AntonioNeural"
-DEFAULT_RATE = "-8%"
-
-ALLOWED_VOICES = {
-    "pt-BR-AntonioNeural",
-    "pt-BR-FranciscaNeural",
-    "pt-BR-BrendaNeural",
-    "pt-BR-DonatoNeural",
-    "pt-BR-ElzaNeural",
-    "pt-BR-FabioNeural",
-    "pt-BR-GiovannaNeural",
-    "pt-BR-HumbertoNeural",
-    "pt-BR-JulioNeural",
-    "pt-BR-LeilaNeural",
-    "pt-BR-LeticiaNeural",
-    "pt-BR-ManuelaNeural",
-    "pt-BR-NicolauNeural",
-    "pt-BR-ThalitaNeural",
-    "pt-BR-ValerioNeural",
-    "pt-BR-YaraNeural",
-    "es-ES-AlvaroNeural",
-    "es-ES-ElviraNeural",
-    "es-MX-DaliaNeural",
-    "es-MX-JorgeNeural",
+VOICES = {
+    "pt-BR": "pt-BR-AntonioNeural",
+    "pt": "pt-BR-AntonioNeural",
+    "es": "es-ES-AlvaroNeural",
+    "es-ES": "es-ES-AlvaroNeural"
 }
 
-
-def limpar_rate(rate: str) -> str:
-    rate = (rate or DEFAULT_RATE).strip()
-    if rate in ["+0%", "0%", "-0%"]:
-        return "+0%"
-    if len(rate) <= 5 and (rate.startswith("+") or rate.startswith("-")) and rate.endswith("%"):
-        meio = rate[1:-1]
-        if meio.isdigit():
-            valor = int(meio)
-            if 0 <= valor <= 50:
-                return rate
-    return DEFAULT_RATE
+DEFAULT_VOICE = "pt-BR-AntonioNeural"
+DEFAULT_RATE = "-5%"
+DEFAULT_PITCH = "+0Hz"
+DEFAULT_BITRATE = "48k"
 
 
-async def gerar_audio(texto: str, arquivo: str, voice: str, rate: str):
-    communicate = edge_tts.Communicate(texto, voice=voice, rate=rate)
-    await communicate.save(arquivo)
+def escolher_voz(lang: str = "", voice: str = "") -> str:
+    if voice:
+        return voice
+    lang = (lang or "").strip()
+    return VOICES.get(lang, DEFAULT_VOICE)
 
 
-@app.route("/", methods=["GET", "HEAD"])
+async def gerar_edge_tts(texto: str, voz: str, arquivo_temp: str):
+    communicate = edge_tts.Communicate(
+        texto,
+        voz,
+        rate=DEFAULT_RATE,
+        pitch=DEFAULT_PITCH
+    )
+    await communicate.save(arquivo_temp)
+
+
+def comprimir_mp3(entrada: str, saida: str, bitrate: str = DEFAULT_BITRATE):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i", entrada,
+        "-ac", "1",
+        "-b:a", bitrate,
+        "-ar", "24000",
+        saida
+    ]
+
+    subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True
+    )
+
+
+@app.route("/", methods=["GET"])
 def home():
     return "Edge-TTS Bíblia OK"
-
-
-@app.route("/health", methods=["GET", "HEAD"])
-def health():
-    return jsonify({"ok": True, "service": "edge-tts-biblia"})
 
 
 @app.route("/tts", methods=["POST"])
 def tts():
     texto = request.form.get("text", "").strip()
-    voice = request.form.get("voice", DEFAULT_VOICE).strip() or DEFAULT_VOICE
-    rate = limpar_rate(request.form.get("rate", DEFAULT_RATE))
+    versao = request.form.get("versao", "").strip()
+    livro = request.form.get("livro", "").strip()
+    capitulo = request.form.get("capitulo", "").strip()
+    lang = request.form.get("lang", "pt-BR").strip()
+    voice = request.form.get("voice", "").strip()
+    bitrate = request.form.get("bitrate", DEFAULT_BITRATE).strip()
 
     if not texto:
-        return jsonify({"ok": False, "message": "Texto vazio"}), 400
+        return jsonify({"ok": False, "erro": "Texto vazio"}), 400
 
-    if len(texto) > 22000:
-        return jsonify({"ok": False, "message": "Texto muito longo"}), 413
+    voz = escolher_voz(lang, voice)
 
-    if voice not in ALLOWED_VOICES:
-        voice = DEFAULT_VOICE
+    chave = "|".join([
+        versao,
+        livro,
+        capitulo,
+        lang,
+        voz,
+        bitrate,
+        texto
+    ])
 
-    hash_nome = hashlib.sha256((voice + "|" + rate + "|" + texto).encode("utf-8")).hexdigest()
-    arquivo = os.path.join(CACHE_DIR, f"{hash_nome}.mp3")
+    hash_nome = hashlib.md5(chave.encode("utf-8")).hexdigest()
+    arquivo_final = os.path.join(CACHE_DIR, f"{hash_nome}.mp3")
 
-    if not os.path.exists(arquivo) or os.path.getsize(arquivo) < 1000:
+    if os.path.exists(arquivo_final):
+        return send_file(
+            arquivo_final,
+            mimetype="audio/mpeg",
+            as_attachment=False,
+            download_name=f"{hash_nome}.mp3"
+        )
+
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        arquivo_temp = tmp.name
+
+    try:
+        asyncio.run(gerar_edge_tts(texto, voz, arquivo_temp))
+        comprimir_mp3(arquivo_temp, arquivo_final, bitrate)
+
+        return send_file(
+            arquivo_final,
+            mimetype="audio/mpeg",
+            as_attachment=False,
+            download_name=f"{hash_nome}.mp3"
+        )
+
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "erro": str(e)
+        }), 500
+
+    finally:
         try:
-            asyncio.run(gerar_audio(texto, arquivo, voice, rate))
-        except Exception as e:
-            return jsonify({"ok": False, "message": "Falha ao gerar áudio", "error": str(e)}), 500
-
-    return send_file(arquivo, mimetype="audio/mpeg", as_attachment=False, download_name="biblia.mp3")
+            if os.path.exists(arquivo_temp):
+                os.remove(arquivo_temp)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=10000)
