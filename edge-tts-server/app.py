@@ -43,7 +43,8 @@ EDGE_TIMEOUT = int(os.environ.get("EDGE_TIMEOUT", "90"))
 RETRIES = int(os.environ.get("EDGE_RETRIES", "5"))
 RATE_DEFAULT = os.environ.get("RATE_DEFAULT", "-6%")
 PITCH_DEFAULT = os.environ.get("PITCH_DEFAULT", "+0Hz")
-LER_NUMERO_VERSICULO = os.environ.get("LER_NUMERO_VERSICULO", "0") == "1"
+LER_NUMERO_VERSICULO = os.environ.get("LER_NUMERO_VERSICULO", "1") == "1"
+LER_ABERTURA_CAPITULO = os.environ.get("LER_ABERTURA_CAPITULO", "1") == "1"
 COMPRESS_MP3 = os.environ.get("COMPRESS_MP3", "0") == "1"
 
 
@@ -64,7 +65,7 @@ def normalizar_texto_biblico(texto: str) -> str:
     texto = re.sub(r"<script\b[^>]*>.*?</script>", " ", texto, flags=re.I | re.S)
     texto = re.sub(r"<style\b[^>]*>.*?</style>", " ", texto, flags=re.I | re.S)
 
-    # Remove tags HTML comuns, preservando espaços para não colar palavras.
+    # Remove tags HTML comuns.
     texto = re.sub(
         r"</?(div|p|br|li|ul|ol|span|sup|sub|strong|b|em|i|small|section|article|header|footer|blockquote)[^>]*>",
         " ",
@@ -92,11 +93,28 @@ def normalizar_texto_biblico(texto: str) -> str:
     texto = re.sub(r"\s+", " ", texto).strip()
 
     if LER_NUMERO_VERSICULO:
+        # Converte "1. texto", "1) texto", "1 - texto" em "Versículo 1. texto".
         texto = re.sub(
-            r"(^|\s)(\d{1,3})\s*[\.)-]\s+",
-            lambda m: f" Versículo {m.group(2)}. ",
+            r"(^|[\s“\"'(\[])(\d{1,3})\s*[\.)-]\s+",
+            lambda m: f"{m.group(1)}Versículo {m.group(2)}. ",
             texto
         )
+
+        # Converte "v. 1 texto" em "Versículo 1. texto".
+        texto = re.sub(
+            r"\bv\.?\s*(\d{1,3})\s*[\.)-]?\s+",
+            lambda m: f"Versículo {m.group(1)}. ",
+            texto,
+            flags=re.I
+        )
+
+        # Normaliza "Versículo 1 texto" para "Versículo 1. texto".
+        texto = re.sub(
+            r"\b[Vv]ers[íi]culo\s+(\d{1,3})\s*[\.)-]?\s+",
+            lambda m: f"Versículo {m.group(1)}. ",
+            texto
+        )
+
     else:
         # Remove "Versículo 1.", "versiculo 1", "v. 1", "1.", "1)", "1 -"
         texto = re.sub(
@@ -112,8 +130,6 @@ def normalizar_texto_biblico(texto: str) -> str:
             flags=re.I
         )
 
-        # Remove numeração de versículo quando vem no começo ou após pontuação/aspas.
-        # Ex.: "1. Depois disso..." vira "Depois disso..."
         texto = re.sub(
             r"(^|[\s“\"'(\[])(\d{1,3})\s*[\.)-]\s+",
             r"\1",
@@ -124,7 +140,6 @@ def normalizar_texto_biblico(texto: str) -> str:
     texto = texto.replace("—", ", ")
     texto = texto.replace("–", "-")
 
-    # Evita a voz ler caracteres soltos de marcação que escaparam.
     texto = re.sub(r"\s+([,.;:!?])", r"\1", texto)
     texto = re.sub(r"([,.;:!?])([^\s])", r"\1 \2", texto)
     texto = re.sub(r"\s+", " ", texto).strip()
@@ -399,7 +414,15 @@ def tts():
 
         voz = escolher_voz(lang, voice)
         texto_limpo = normalizar_texto_biblico(texto_original)
-        partes = dividir_texto(texto_limpo)
+
+if LER_ABERTURA_CAPITULO and livro and capitulo:
+    abertura = f"{livro}, capítulo {capitulo}. "
+else:
+    abertura = ""
+
+texto_para_ler = (abertura + texto_limpo).strip()
+
+partes = dividir_texto(texto_para_ler)
 
         if not partes:
             return jsonify({
@@ -408,14 +431,14 @@ def tts():
             }), 400
 
         chave = "|".join([
-            versao,
-            livro,
-            capitulo,
-            voz,
-            rate,
-            pitch,
-            texto_limpo
-        ])
+    versao,
+    livro,
+    capitulo,
+    voz,
+    rate,
+    pitch,
+    texto_para_ler
+])
 
         hash_nome = hashlib.sha256(
             chave.encode("utf-8")
@@ -445,7 +468,7 @@ def tts():
 
             print(
                 f"GERANDO {versao} {livro} {capitulo}: "
-                f"{len(texto_limpo)} chars, {len(partes)} partes",
+                f"{len(texto_para_ler)} chars, {len(partes)} partes",
                 flush=True
             )
 
