@@ -126,12 +126,9 @@ def normalizar_texto_biblico(texto: str) -> str:
     if not texto:
         return ""
 
-    # Remove referência bíblica inicial, mas preserva o primeiro versículo.
-    #
-    # Exemplos:
+    # Remove referência bíblica inicial, preservando o primeiro versículo.
+    # Exemplo:
     # "Gênesis 2:1-2: Desse modo..." -> "Versículo 1. Desse modo..."
-    # "Êxodo 5:1: Depois disso..." -> "Versículo 1. Depois disso..."
-    # "1 Samuel 3:1-4: ..." -> "Versículo 1. ..."
     texto = re.sub(
         r"^\s*([1-3]?\s*[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+)*)\s+"
         r"(\d{1,3})\s*[:.]\s*(\d{1,3})"
@@ -142,32 +139,79 @@ def normalizar_texto_biblico(texto: str) -> str:
     )
 
     if LER_NUMERO_VERSICULO:
-        # Normaliza "Versículo 1 texto" para "Versículo 1. texto".
+        # 1) Primeiro protege os versículos que JÁ estão escritos como "Versículo 1."
+        # para impedir que a regra dos números transforme o "1." de novo.
+        protegidos = {}
+
+        def proteger_versiculo(m):
+            n = m.group(1)
+            chave = f"__VERSICULO_{len(protegidos)}__"
+            protegidos[chave] = f"Versículo {n}. "
+            return chave + " "
+
         texto = re.sub(
             r"\b[Vv]ers[íi]culo\s+(\d{1,3})\s*[\.)-]?\s+",
-            lambda m: f"Versículo {m.group(1)}. ",
+            proteger_versiculo,
             texto
         )
 
-        # Converte "v. 1 texto" em "Versículo 1. texto".
+        # 2) Converte "v. 1 texto" em "Versículo 1. texto".
+        def converter_v(m):
+            n = m.group(1)
+            chave = f"__VERSICULO_{len(protegidos)}__"
+            protegidos[chave] = f"Versículo {n}. "
+            return chave + " "
+
         texto = re.sub(
             r"\bv\.?\s*(\d{1,3})\s*[\.)-]?\s+",
-            lambda m: f"Versículo {m.group(1)}. ",
+            converter_v,
             texto,
             flags=re.I
         )
 
-        # Converte "1. Texto", "1) Texto", "1 - Texto" em "Versículo 1. Texto".
-        # Isso pega versículos no meio do texto, por exemplo:
-        # "... terra. 2. No sétimo dia..."
+        # 3) Converte apenas numeração crua de versículo:
+        # "1. No princípio..." -> "Versículo 1. No princípio..."
+        # "... terra. 2. No sétimo dia..." -> "... terra. Versículo 2. No sétimo dia..."
+        #
+        # IMPORTANTE:
+        # não pode mexer em "capítulo 1.", nem no número já protegido.
+        def converter_numero(m):
+            prefixo = m.group(1)
+            n = m.group(2)
+
+            # Se antes do número houver "capítulo", não converter.
+            antes = texto[max(0, m.start() - 20):m.start()].lower()
+            if "capítulo" in antes or "capitulo" in antes:
+                return m.group(0)
+
+            return f"{prefixo}Versículo {n}. "
+
         texto = re.sub(
             r"(^|[\s“\"'(\[])(\d{1,3})\s*[\.)-]\s+",
-            lambda m: f"{m.group(1)}Versículo {m.group(2)}. ",
+            converter_numero,
             texto
         )
 
+        # 4) Restaura os versículos protegidos.
+        for chave, valor in protegidos.items():
+            texto = texto.replace(chave, valor)
+
+        # 5) Remove duplicações acidentais:
+        # "Versículo Versículo 1." -> "Versículo 1."
+        texto = re.sub(
+            r"\b[Vv]ers[íi]culo\s+Vers[íi]culo\s+(\d{1,3})\.",
+            r"Versículo \1.",
+            texto
+        )
+
+        texto = re.sub(
+            r"\b[Vv]ers[íi]culo\s*,\s*vers[íi]culo\s+(\d{1,3})\.",
+            r"Versículo \1.",
+            texto,
+            flags=re.I
+        )
+
     else:
-        # Se um dia quiser desligar a leitura dos versículos.
         texto = re.sub(
             r"\b[Vv]ers[íi]culo\s+\d{1,3}\s*[\.)-]?\s*",
             " ",
@@ -187,14 +231,12 @@ def normalizar_texto_biblico(texto: str) -> str:
             texto
         )
 
-    # Pequenas normalizações para leitura mais natural.
+    # Normalizações finais.
     texto = texto.replace("—", ", ")
     texto = texto.replace("–", "-")
 
-    # Corrige espaços antes/depois da pontuação.
     texto = re.sub(r"\s+([,.;:!?])", r"\1", texto)
     texto = re.sub(r"([,.;:!?])([^\s])", r"\1 \2", texto)
-
     texto = re.sub(r"\s+", " ", texto).strip()
 
     return texto
