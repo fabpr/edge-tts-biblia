@@ -214,8 +214,10 @@ def request_payload() -> dict:
 
 
 def quer_json() -> bool:
-    return request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or "")
-
+    # Só retorna JSON quando for pedido explicitamente.
+    # Não use o header Accept, porque alguns clientes PHP/cURL enviam application/json
+    # e isso faz o endpoint /tts devolver JSON em vez de MP3.
+    return request.args.get("format") == "json"
 
 @app.route("/")
 def home():
