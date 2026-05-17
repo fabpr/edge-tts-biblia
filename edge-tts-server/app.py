@@ -4,6 +4,7 @@ import edge_tts
 import hashlib
 import os
 import re
+import html
 import tempfile
 import subprocess
 import time
@@ -55,22 +56,79 @@ def escolher_voz(lang: str = "", voice: str = "") -> str:
 
 def normalizar_texto_biblico(texto: str) -> str:
     texto = str(texto or "")
+
+    # Decodifica entidades HTML: &nbsp;, &quot;, &#39;, &amp; etc.
+    texto = html.unescape(texto)
+
+    # Remove scripts e estilos, caso algum HTML completo seja enviado.
+    texto = re.sub(r"<script\b[^>]*>.*?</script>", " ", texto, flags=re.I | re.S)
+    texto = re.sub(r"<style\b[^>]*>.*?</style>", " ", texto, flags=re.I | re.S)
+
+    # Remove tags HTML comuns, preservando espaços para não colar palavras.
+    texto = re.sub(
+        r"</?(div|p|br|li|ul|ol|span|sup|sub|strong|b|em|i|small|section|article|header|footer|blockquote)[^>]*>",
+        " ",
+        texto,
+        flags=re.I
+    )
+
+    # Remove qualquer outra tag HTML restante.
+    texto = re.sub(r"<[^>]+>", " ", texto)
+
+    # Remove caracteres invisíveis e espaços especiais.
     texto = texto.replace("\r", " ").replace("\n", " ")
     texto = texto.replace("\u200b", "").replace("\ufeff", "")
+    texto = texto.replace("\xa0", " ")
+
+    # Remove sobras de tags que às vezes chegam como texto puro:
+    # "div i 1. i div", "/i", "/div", etc.
+    texto = re.sub(
+        r"(^|\s)/?(div|span|i|b|em|strong|sup|sub|p|br|small)(?=\s|$)",
+        " ",
+        texto,
+        flags=re.I
+    )
+
     texto = re.sub(r"\s+", " ", texto).strip()
 
     if LER_NUMERO_VERSICULO:
-        texto = re.sub(r"(^|\s)(\d{1,3})[\.)]\s+", lambda m: f" Versículo {m.group(2)}. ", texto)
+        texto = re.sub(
+            r"(^|\s)(\d{1,3})\s*[\.)-]\s+",
+            lambda m: f" Versículo {m.group(2)}. ",
+            texto
+        )
     else:
-        # Remove tanto "1. texto" quanto "Versículo 1. texto", para a leitura ficar natural.
-        texto = re.sub(r"\b[Vv]ers[íi]culo\s+\d{1,3}\s*[\.)-]?\s*", " ", texto)
-        texto = re.sub(r"(^|\s)(\d{1,3})[\.)]\s+", " ", texto)
+        # Remove "Versículo 1.", "versiculo 1", "v. 1", "1.", "1)", "1 -"
+        texto = re.sub(
+            r"\b[Vv]ers[íi]culo\s+\d{1,3}\s*[\.)-]?\s*",
+            " ",
+            texto
+        )
 
-    # Pequenas normalizações que ajudam a voz neural a não tropeçar.
-    texto = texto.replace("—", ", ").replace("–", "-")
+        texto = re.sub(
+            r"\bv\.?\s*\d{1,3}\s*[\.)-]?\s*",
+            " ",
+            texto,
+            flags=re.I
+        )
+
+        # Remove numeração de versículo quando vem no começo ou após pontuação/aspas.
+        # Ex.: "1. Depois disso..." vira "Depois disso..."
+        texto = re.sub(
+            r"(^|[\s“\"'(\[])(\d{1,3})\s*[\.)-]\s+",
+            r"\1",
+            texto
+        )
+
+    # Pequenas normalizações para leitura mais natural.
+    texto = texto.replace("—", ", ")
+    texto = texto.replace("–", "-")
+
+    # Evita a voz ler caracteres soltos de marcação que escaparam.
     texto = re.sub(r"\s+([,.;:!?])", r"\1", texto)
     texto = re.sub(r"([,.;:!?])([^\s])", r"\1 \2", texto)
     texto = re.sub(r"\s+", " ", texto).strip()
+
     return texto
 
 
@@ -79,7 +137,6 @@ def dividir_texto(texto: str, limite: int = MAX_CHARS) -> list[str]:
     if not texto:
         return []
 
-    # Primeiro quebra por pontuação. Se uma frase ficar muito longa, quebra por vírgula/espaço.
     sentencas = re.split(r"(?<=[.!?;:])\s+", texto)
     partes: list[str] = []
     atual = ""
@@ -99,34 +156,43 @@ def dividir_texto(texto: str, limite: int = MAX_CHARS) -> list[str]:
             flush()
             pedacos = re.split(r"(?<=,)\s+", s)
             bloco = ""
+
             for p in pedacos:
                 p = p.strip()
                 if not p:
                     continue
+
                 if len(p) > limite:
                     if bloco:
                         partes.append(bloco.strip())
                         bloco = ""
+
                     palavras = p.split()
                     temp = ""
+
                     for w in palavras:
                         if len((temp + " " + w).strip()) > limite and temp:
                             partes.append(temp.strip())
                             temp = w
                         else:
                             temp = (temp + " " + w).strip()
+
                     if temp:
                         partes.append(temp.strip())
+
                 elif len((bloco + " " + p).strip()) > limite and bloco:
                     partes.append(bloco.strip())
                     bloco = p
                 else:
                     bloco = (bloco + " " + p).strip()
+
             if bloco:
                 partes.append(bloco.strip())
+
             continue
 
         candidato = (atual + " " + s).strip()
+
         if len(candidato) > limite and atual:
             flush()
             atual = s
@@ -134,6 +200,7 @@ def dividir_texto(texto: str, limite: int = MAX_CHARS) -> list[str]:
             atual = candidato
 
     flush()
+
     return [p for p in partes if p]
 
 
@@ -142,49 +209,117 @@ async def gerar_tts(texto: str, voz: str, arquivo: str, rate: str, pitch: str) -
     await asyncio.wait_for(communicate.save(arquivo), timeout=EDGE_TIMEOUT)
 
 
-async def gerar_com_retry(texto: str, voz: str, arquivo: str, rate: str, pitch: str, tentativas: int = RETRIES) -> None:
+async def gerar_com_retry(
+    texto: str,
+    voz: str,
+    arquivo: str,
+    rate: str,
+    pitch: str,
+    tentativas: int = RETRIES
+) -> None:
     ultimo_erro = None
+
     for tentativa in range(1, tentativas + 1):
         try:
             if os.path.exists(arquivo):
                 os.remove(arquivo)
+
             await gerar_tts(texto, voz, arquivo, rate, pitch)
+
             if os.path.exists(arquivo) and os.path.getsize(arquivo) > 1000:
                 return
+
             ultimo_erro = RuntimeError("arquivo MP3 vazio ou pequeno demais")
+
         except Exception as e:
             ultimo_erro = e
+
         await asyncio.sleep(min(18, 2 * tentativa))
+
     raise RuntimeError(f"Falha Edge-TTS após {tentativas} tentativas: {ultimo_erro}")
 
 
 def unir_mp3(lista: list[str], saida: str) -> None:
     if not lista:
         raise RuntimeError("nenhuma parte de áudio foi gerada")
+
     if len(lista) == 1 and not COMPRESS_MP3:
         os.replace(lista[0], saida)
         lista.clear()
         return
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as arquivo_lista:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".txt",
+        delete=False,
+        encoding="utf-8"
+    ) as arquivo_lista:
         lista_path = arquivo_lista.name
+
         for mp3 in lista:
             arquivo_lista.write("file '{}'\n".format(str(mp3).replace("'", "'\\''")))
 
     try:
         if COMPRESS_MP3:
             temp_concat = saida + ".concat.mp3"
-            cmd_concat = [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lista_path, "-c", "copy", temp_concat]
-            subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-            cmd = [FFMPEG, "-y", "-i", temp_concat, "-ac", "1", "-ar", "24000", "-b:a", "48k", saida]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+            cmd_concat = [
+                FFMPEG,
+                "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", lista_path,
+                "-c", "copy",
+                temp_concat
+            ]
+
+            subprocess.run(
+                cmd_concat,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True
+            )
+
+            cmd = [
+                FFMPEG,
+                "-y",
+                "-i", temp_concat,
+                "-ac", "1",
+                "-ar", "24000",
+                "-b:a", "48k",
+                saida
+            ]
+
+            subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True
+            )
+
             try:
                 os.remove(temp_concat)
             except Exception:
                 pass
+
         else:
-            cmd = [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lista_path, "-c", "copy", saida]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            cmd = [
+                FFMPEG,
+                "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", lista_path,
+                "-c", "copy",
+                saida
+            ]
+
+            subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True
+            )
+
     finally:
         try:
             os.remove(lista_path)
@@ -195,11 +330,14 @@ def unir_mp3(lista: list[str], saida: str) -> None:
 @contextmanager
 def file_lock(lock_path: Path):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+
     with open(lock_path, "w") as fh:
         if fcntl:
             fcntl.flock(fh, fcntl.LOCK_EX)
+
         try:
             yield
+
         finally:
             if fcntl:
                 fcntl.flock(fh, fcntl.LOCK_UN)
@@ -210,6 +348,7 @@ def request_payload() -> dict:
         data = request.get_json(silent=True) or {}
     else:
         data = request.form.to_dict() or request.args.to_dict() or {}
+
     return data
 
 
@@ -219,6 +358,7 @@ def quer_json() -> bool:
     # e isso faz o endpoint /tts devolver JSON em vez de MP3.
     return request.args.get("format") == "json"
 
+
 @app.route("/")
 def home():
     return "Edge-TTS Bíblia OK"
@@ -226,7 +366,12 @@ def home():
 
 @app.route("/health")
 def health():
-    return jsonify({"ok": True, "cache": str(CACHE_DIR), "ffmpeg": bool(FFMPEG)})
+    return jsonify({
+        "ok": True,
+        "cache": str(CACHE_DIR),
+        "tmp": str(TMP_DIR),
+        "ffmpeg": bool(FFMPEG)
+    })
 
 
 @app.route("/tts", methods=["GET", "POST"])
@@ -236,6 +381,7 @@ def tts():
 
     try:
         data = request_payload()
+
         texto_original = str(data.get("text") or data.get("texto") or "").strip()
         versao = str(data.get("versao") or "").strip().upper()
         livro = str(data.get("livro") or "").strip()
@@ -246,32 +392,81 @@ def tts():
         pitch = str(data.get("pitch") or PITCH_DEFAULT).strip()
 
         if not texto_original:
-            return jsonify({"ok": False, "erro": "Texto vazio"}), 400
+            return jsonify({
+                "ok": False,
+                "erro": "Texto vazio"
+            }), 400
 
         voz = escolher_voz(lang, voice)
         texto_limpo = normalizar_texto_biblico(texto_original)
         partes = dividir_texto(texto_limpo)
-        if not partes:
-            return jsonify({"ok": False, "erro": "Texto vazio após normalização"}), 400
 
-        chave = "|".join([versao, livro, capitulo, voz, rate, pitch, texto_limpo])
-        hash_nome = hashlib.sha256(chave.encode("utf-8")).hexdigest()
+        if not partes:
+            return jsonify({
+                "ok": False,
+                "erro": "Texto vazio após normalização"
+            }), 400
+
+        chave = "|".join([
+            versao,
+            livro,
+            capitulo,
+            voz,
+            rate,
+            pitch,
+            texto_limpo
+        ])
+
+        hash_nome = hashlib.sha256(
+            chave.encode("utf-8")
+        ).hexdigest()
+
         arquivo_final = CACHE_DIR / f"{hash_nome}.mp3"
         lock_path = CACHE_DIR / f"{hash_nome}.lock"
 
         with file_lock(lock_path):
             if arquivo_final.exists() and arquivo_final.stat().st_size > 1000:
                 if quer_json():
-                    return jsonify({"ok": True, "cached": True, "arquivo": arquivo_final.name, "segundos": round(time.time() - started, 2)})
-                return send_file(str(arquivo_final), mimetype="audio/mpeg", conditional=True, max_age=31536000)
+                    return jsonify({
+                        "ok": True,
+                        "cached": True,
+                        "arquivo": arquivo_final.name,
+                        "segundos": round(time.time() - started, 2)
+                    })
+
+                return send_file(
+                    str(arquivo_final),
+                    mimetype="audio/mpeg",
+                    conditional=True,
+                    max_age=31536000
+                )
 
             tmp_final = str(TMP_DIR / f"{hash_nome}.{os.getpid()}.tmp.mp3")
-            print(f"GERANDO {versao} {livro} {capitulo}: {len(texto_limpo)} chars, {len(partes)} partes", flush=True)
+
+            print(
+                f"GERANDO {versao} {livro} {capitulo}: "
+                f"{len(texto_limpo)} chars, {len(partes)} partes",
+                flush=True
+            )
 
             for idx, parte in enumerate(partes, start=1):
-                tmp = tempfile.NamedTemporaryFile(dir=str(TMP_DIR), suffix=f".p{idx}.mp3", delete=False)
+                tmp = tempfile.NamedTemporaryFile(
+                    dir=str(TMP_DIR),
+                    suffix=f".p{idx}.mp3",
+                    delete=False
+                )
                 tmp.close()
-                asyncio.run(gerar_com_retry(parte, voz, tmp.name, rate, pitch))
+
+                asyncio.run(
+                    gerar_com_retry(
+                        parte,
+                        voz,
+                        tmp.name,
+                        rate,
+                        pitch
+                    )
+                )
+
                 arquivos_partes.append(tmp.name)
                 time.sleep(0.7)
 
@@ -284,12 +479,28 @@ def tts():
             os.replace(tmp_final, arquivo_final)
 
         if quer_json():
-            return jsonify({"ok": True, "cached": False, "arquivo": arquivo_final.name, "partes": len(partes), "segundos": round(time.time() - started, 2)})
-        return send_file(str(arquivo_final), mimetype="audio/mpeg", conditional=True, max_age=31536000)
+            return jsonify({
+                "ok": True,
+                "cached": False,
+                "arquivo": arquivo_final.name,
+                "partes": len(partes),
+                "segundos": round(time.time() - started, 2)
+            })
+
+        return send_file(
+            str(arquivo_final),
+            mimetype="audio/mpeg",
+            conditional=True,
+            max_age=31536000
+        )
 
     except Exception as e:
         app.logger.exception("Falha no /tts")
-        return jsonify({"ok": False, "erro": str(e)}), 500
+
+        return jsonify({
+            "ok": False,
+            "erro": str(e)
+        }), 500
 
     finally:
         for arq in arquivos_partes:
