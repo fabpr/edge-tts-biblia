@@ -45,7 +45,13 @@ RATE_DEFAULT = os.environ.get("RATE_DEFAULT", "-6%")
 PITCH_DEFAULT = os.environ.get("PITCH_DEFAULT", "+0Hz")
 LER_NUMERO_VERSICULO = os.environ.get("LER_NUMERO_VERSICULO", "1") == "1"
 LER_ABERTURA_CAPITULO = os.environ.get("LER_ABERTURA_CAPITULO", "1") == "1"
-COMPRESS_MP3 = os.environ.get("COMPRESS_MP3", "0") == "1"
+COMPRESS_MP3 = os.environ.get("COMPRESS_MP3", "1") == "1"
+MP3_BITRATE = os.environ.get("MP3_BITRATE", "32k")
+MP3_SAMPLE_RATE = os.environ.get("MP3_SAMPLE_RATE", "24000")
+
+# Aumente este valor sempre que mudar a normalização, para evitar reutilizar MP3 antigo do cache do Render.
+# v5 mantém a correção anterior de leitura dos versículos e muda apenas a compressão do MP3.
+NORMALIZER_VERSION = os.environ.get("NORMALIZER_VERSION", "2026-05-17-v5-versiculos-alinhados-mp3-32k")
 
 
 def escolher_voz(lang: str = "", voice: str = "") -> str:
@@ -149,6 +155,12 @@ def normalizar_texto_biblico(texto: str) -> str:
         flags=re.I
     )
 
+    texto = re.sub(r"\s+", " ", texto).strip()
+
+    # Se os números vieram de tags como <sup>2</sup> ou <i>2.</i>,
+    # eles foram preservados como marcadores em limpar_html().
+    # Agora restauramos como "Versículo N." antes das demais regras.
+    texto = _restaurar_markers(texto)
     texto = re.sub(r"\s+", " ", texto).strip()
 
     if LER_NUMERO_VERSICULO:
@@ -346,7 +358,7 @@ def unir_mp3(lista: list[str], saida: str) -> None:
             temp_concat = saida + ".concat.mp3"
             cmd_concat = [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lista_path, "-c", "copy", temp_concat]
             subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-            cmd = [FFMPEG, "-y", "-i", temp_concat, "-ac", "1", "-ar", "24000", "-b:a", "48k", saida]
+            cmd = [FFMPEG, "-y", "-i", temp_concat, "-ac", "1", "-ar", MP3_SAMPLE_RATE, "-b:a", MP3_BITRATE, saida]
             subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
             try:
                 os.remove(temp_concat)
@@ -401,6 +413,10 @@ def health():
         "ffmpeg": bool(FFMPEG),
         "ler_numero_versiculo": LER_NUMERO_VERSICULO,
         "ler_abertura_capitulo": LER_ABERTURA_CAPITULO,
+        "compress_mp3": COMPRESS_MP3,
+        "mp3_bitrate": MP3_BITRATE,
+        "mp3_sample_rate": MP3_SAMPLE_RATE,
+        "normalizer_version": NORMALIZER_VERSION,
     })
 
 
@@ -448,7 +464,7 @@ def tts():
         if not partes:
             return jsonify({"ok": False, "erro": "Texto vazio após normalização"}), 400
 
-        chave = "|".join([versao, livro, capitulo, voz, rate, pitch, texto_para_ler])
+        chave = "|".join([NORMALIZER_VERSION, versao, livro, capitulo, voz, rate, pitch, texto_para_ler])
         hash_nome = hashlib.sha256(chave.encode("utf-8")).hexdigest()
         arquivo_final = CACHE_DIR / f"{hash_nome}.mp3"
         lock_path = CACHE_DIR / f"{hash_nome}.lock"
