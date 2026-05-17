@@ -1,169 +1,220 @@
-from flask import Flask, request, send_file, jsonify
+from flask import Flask, request, send_file, jsonify, Response
+import asyncio
 import edge_tts
 import hashlib
 import os
-import asyncio
+import re
 import tempfile
 import subprocess
-import imageio_ffmpeg
 import time
-import re
+from pathlib import Path
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except Exception:  # pragma: no cover
+    fcntl = None
+
+try:
+    import imageio_ffmpeg
+    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+except Exception:
+    FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 
 app = Flask(__name__)
 
-CACHE_DIR = "cache"
-os.makedirs(CACHE_DIR, exist_ok=True)
+BASE_DIR = Path(__file__).resolve().parent
+CACHE_DIR = Path(os.environ.get("CACHE_DIR", BASE_DIR / "cache"))
+TMP_DIR = Path(os.environ.get("TMP_DIR", BASE_DIR / "tmp"))
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+TMP_DIR.mkdir(parents=True, exist_ok=True)
 
 VOICES = {
     "pt-BR": "pt-BR-AntonioNeural",
     "pt": "pt-BR-AntonioNeural",
     "es": "es-ES-AlvaroNeural",
-    "es-ES": "es-ES-AlvaroNeural"
+    "es-ES": "es-ES-AlvaroNeural",
 }
 
-DEFAULT_VOICE = "pt-BR-AntonioNeural"
-MAX_CHARS = 650
-FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+DEFAULT_VOICE = os.environ.get("DEFAULT_VOICE", "pt-BR-AntonioNeural")
+MAX_CHARS = int(os.environ.get("MAX_CHARS", "520"))
+EDGE_TIMEOUT = int(os.environ.get("EDGE_TIMEOUT", "90"))
+RETRIES = int(os.environ.get("EDGE_RETRIES", "5"))
+RATE_DEFAULT = os.environ.get("RATE_DEFAULT", "-6%")
+PITCH_DEFAULT = os.environ.get("PITCH_DEFAULT", "+0Hz")
+LER_NUMERO_VERSICULO = os.environ.get("LER_NUMERO_VERSICULO", "0") == "1"
+COMPRESS_MP3 = os.environ.get("COMPRESS_MP3", "0") == "1"
 
-# Altere para True se quiser que leia "Versículo 1..."
-LER_NUMERO_VERSICULO = False
 
-
-def escolher_voz(lang="", voice=""):
+def escolher_voz(lang: str = "", voice: str = "") -> str:
+    voice = (voice or "").strip()
     if voice:
         return voice
-    return VOICES.get(lang, DEFAULT_VOICE)
+    return VOICES.get((lang or "").strip(), DEFAULT_VOICE)
 
 
-def normalizar_texto_biblico(texto):
+def normalizar_texto_biblico(texto: str) -> str:
+    texto = str(texto or "")
     texto = texto.replace("\r", " ").replace("\n", " ")
-    texto = re.sub(r"\s+", " ", texto).strip()
-
-    # Remove caracteres invisíveis
     texto = texto.replace("\u200b", "").replace("\ufeff", "")
-
-    # Remove marcadores tipo "1.", "2.", "31." no início dos versículos
-    if LER_NUMERO_VERSICULO:
-        texto = re.sub(
-            r"(^|\s)(\d{1,3})[\.\)]\s+",
-            lambda m: f" Versículo {m.group(2)}. ",
-            texto
-        )
-    else:
-        texto = re.sub(
-            r"(^|\s)(\d{1,3})[\.\)]\s+",
-            " ",
-            texto
-        )
-
     texto = re.sub(r"\s+", " ", texto).strip()
 
+    if LER_NUMERO_VERSICULO:
+        texto = re.sub(r"(^|\s)(\d{1,3})[\.)]\s+", lambda m: f" Versículo {m.group(2)}. ", texto)
+    else:
+        # Remove tanto "1. texto" quanto "Versículo 1. texto", para a leitura ficar natural.
+        texto = re.sub(r"\b[Vv]ers[íi]culo\s+\d{1,3}\s*[\.)-]?\s*", " ", texto)
+        texto = re.sub(r"(^|\s)(\d{1,3})[\.)]\s+", " ", texto)
+
+    # Pequenas normalizações que ajudam a voz neural a não tropeçar.
+    texto = texto.replace("—", ", ").replace("–", "-")
+    texto = re.sub(r"\s+([,.;:!?])", r"\1", texto)
+    texto = re.sub(r"([,.;:!?])([^\s])", r"\1 \2", texto)
+    texto = re.sub(r"\s+", " ", texto).strip()
     return texto
 
 
-def dividir_texto(texto, limite=MAX_CHARS):
+def dividir_texto(texto: str, limite: int = MAX_CHARS) -> list[str]:
     texto = normalizar_texto_biblico(texto)
+    if not texto:
+        return []
 
-    # Divide por pontuação real, não por número de versículo
+    # Primeiro quebra por pontuação. Se uma frase ficar muito longa, quebra por vírgula/espaço.
     sentencas = re.split(r"(?<=[.!?;:])\s+", texto)
-
-    partes = []
+    partes: list[str] = []
     atual = ""
+
+    def flush():
+        nonlocal atual
+        if atual.strip():
+            partes.append(atual.strip())
+        atual = ""
 
     for s in sentencas:
         s = s.strip()
         if not s:
             continue
 
-        if len(atual) + len(s) + 1 > limite:
-            if atual.strip():
-                partes.append(atual.strip())
+        if len(s) > limite:
+            flush()
+            pedacos = re.split(r"(?<=,)\s+", s)
+            bloco = ""
+            for p in pedacos:
+                p = p.strip()
+                if not p:
+                    continue
+                if len(p) > limite:
+                    if bloco:
+                        partes.append(bloco.strip())
+                        bloco = ""
+                    palavras = p.split()
+                    temp = ""
+                    for w in palavras:
+                        if len((temp + " " + w).strip()) > limite and temp:
+                            partes.append(temp.strip())
+                            temp = w
+                        else:
+                            temp = (temp + " " + w).strip()
+                    if temp:
+                        partes.append(temp.strip())
+                elif len((bloco + " " + p).strip()) > limite and bloco:
+                    partes.append(bloco.strip())
+                    bloco = p
+                else:
+                    bloco = (bloco + " " + p).strip()
+            if bloco:
+                partes.append(bloco.strip())
+            continue
+
+        candidato = (atual + " " + s).strip()
+        if len(candidato) > limite and atual:
+            flush()
             atual = s
         else:
-            atual = (atual + " " + s).strip()
+            atual = candidato
 
-    if atual.strip():
-        partes.append(atual.strip())
-
-    return partes
+    flush()
+    return [p for p in partes if p]
 
 
-async def gerar_tts(texto, voz, arquivo):
-    communicate = edge_tts.Communicate(
-        texto,
-        voz,
-        rate="-5%",
-        pitch="+0Hz"
-    )
-    await communicate.save(arquivo)
+async def gerar_tts(texto: str, voz: str, arquivo: str, rate: str, pitch: str) -> None:
+    communicate = edge_tts.Communicate(texto, voz, rate=rate, pitch=pitch)
+    await asyncio.wait_for(communicate.save(arquivo), timeout=EDGE_TIMEOUT)
 
 
-async def gerar_com_retry(texto, voz, arquivo, tentativas=3):
+async def gerar_com_retry(texto: str, voz: str, arquivo: str, rate: str, pitch: str, tentativas: int = RETRIES) -> None:
     ultimo_erro = None
-
-    for tentativa in range(tentativas):
+    for tentativa in range(1, tentativas + 1):
         try:
-            await gerar_tts(texto, voz, arquivo)
-
+            if os.path.exists(arquivo):
+                os.remove(arquivo)
+            await gerar_tts(texto, voz, arquivo, rate, pitch)
             if os.path.exists(arquivo) and os.path.getsize(arquivo) > 1000:
                 return
-
+            ultimo_erro = RuntimeError("arquivo MP3 vazio ou pequeno demais")
         except Exception as e:
             ultimo_erro = e
-            await asyncio.sleep(2)
-
-    raise Exception(f"Falha Edge-TTS: {ultimo_erro}")
-
-
-def unir_mp3(lista, saida):
-    arquivo_lista = tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".txt",
-        delete=False
-    )
-
-    for mp3 in lista:
-        arquivo_lista.write(f"file '{mp3}'\n")
-
-    arquivo_lista.close()
-
-    cmd = [
-        FFMPEG,
-        "-y",
-        "-f", "concat",
-        "-safe", "0",
-        "-i", arquivo_lista.name,
-        "-c", "copy",
-        saida
-    ]
-
-    subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True
-    )
-
-    os.remove(arquivo_lista.name)
+        await asyncio.sleep(min(18, 2 * tentativa))
+    raise RuntimeError(f"Falha Edge-TTS após {tentativas} tentativas: {ultimo_erro}")
 
 
-def comprimir_mp3(entrada, saida):
-    cmd = [
-        FFMPEG,
-        "-y",
-        "-i", entrada,
-        "-ac", "1",
-        "-ar", "24000",
-        "-b:a", "48k",
-        saida
-    ]
+def unir_mp3(lista: list[str], saida: str) -> None:
+    if not lista:
+        raise RuntimeError("nenhuma parte de áudio foi gerada")
+    if len(lista) == 1 and not COMPRESS_MP3:
+        os.replace(lista[0], saida)
+        lista.clear()
+        return
 
-    subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True
-    )
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as arquivo_lista:
+        lista_path = arquivo_lista.name
+        for mp3 in lista:
+            arquivo_lista.write("file '{}'\n".format(str(mp3).replace("'", "'\\''")))
+
+    try:
+        if COMPRESS_MP3:
+            temp_concat = saida + ".concat.mp3"
+            cmd_concat = [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lista_path, "-c", "copy", temp_concat]
+            subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            cmd = [FFMPEG, "-y", "-i", temp_concat, "-ac", "1", "-ar", "24000", "-b:a", "48k", saida]
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            try:
+                os.remove(temp_concat)
+            except Exception:
+                pass
+        else:
+            cmd = [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", lista_path, "-c", "copy", saida]
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    finally:
+        try:
+            os.remove(lista_path)
+        except Exception:
+            pass
+
+
+@contextmanager
+def file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as fh:
+        if fcntl:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def request_payload() -> dict:
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+    else:
+        data = request.form.to_dict() or request.args.to_dict() or {}
+    return data
+
+
+def quer_json() -> bool:
+    return request.args.get("format") == "json" or "application/json" in (request.headers.get("Accept") or "")
 
 
 @app.route("/")
@@ -171,81 +222,72 @@ def home():
     return "Edge-TTS Bíblia OK"
 
 
-@app.route("/tts", methods=["POST"])
+@app.route("/health")
+def health():
+    return jsonify({"ok": True, "cache": str(CACHE_DIR), "ffmpeg": bool(FFMPEG)})
+
+
+@app.route("/tts", methods=["GET", "POST"])
 def tts():
-    arquivos_partes = []
-    unido = None
+    arquivos_partes: list[str] = []
+    started = time.time()
 
     try:
-        texto_original = request.form.get("text", "").strip()
-        versao = request.form.get("versao", "").strip()
-        livro = request.form.get("livro", "").strip()
-        capitulo = request.form.get("capitulo", "").strip()
-        lang = request.form.get("lang", "pt-BR").strip()
-        voice = request.form.get("voice", "").strip()
+        data = request_payload()
+        texto_original = str(data.get("text") or data.get("texto") or "").strip()
+        versao = str(data.get("versao") or "").strip().upper()
+        livro = str(data.get("livro") or "").strip()
+        capitulo = str(data.get("capitulo") or "").strip()
+        lang = str(data.get("lang") or "pt-BR").strip()
+        voice = str(data.get("voice") or "").strip()
+        rate = str(data.get("rate") or RATE_DEFAULT).strip()
+        pitch = str(data.get("pitch") or PITCH_DEFAULT).strip()
 
         if not texto_original:
-            return jsonify({
-                "ok": False,
-                "erro": "Texto vazio"
-            }), 400
+            return jsonify({"ok": False, "erro": "Texto vazio"}), 400
 
         voz = escolher_voz(lang, voice)
         texto_limpo = normalizar_texto_biblico(texto_original)
-
-        chave = "|".join([
-            versao,
-            livro,
-            capitulo,
-            voz,
-            texto_limpo
-        ])
-
-        hash_nome = hashlib.md5(
-            chave.encode("utf-8")
-        ).hexdigest()
-
-        arquivo_final = os.path.join(
-            CACHE_DIR,
-            f"{hash_nome}.mp3"
-        )
-
-        if os.path.exists(arquivo_final):
-            print("CACHE HIT:", livro, capitulo)
-            return send_file(arquivo_final, mimetype="audio/mpeg")
-
-        print("GERANDO:", livro, capitulo)
-
         partes = dividir_texto(texto_limpo)
+        if not partes:
+            return jsonify({"ok": False, "erro": "Texto vazio após normalização"}), 400
 
-        for parte in partes:
-            arq = tempfile.NamedTemporaryFile(
-                suffix=".mp3",
-                delete=False
-            )
-            arq.close()
+        chave = "|".join([versao, livro, capitulo, voz, rate, pitch, texto_limpo])
+        hash_nome = hashlib.sha256(chave.encode("utf-8")).hexdigest()
+        arquivo_final = CACHE_DIR / f"{hash_nome}.mp3"
+        lock_path = CACHE_DIR / f"{hash_nome}.lock"
 
-            asyncio.run(
-                gerar_com_retry(
-                    parte,
-                    voz,
-                    arq.name
-                )
-            )
+        with file_lock(lock_path):
+            if arquivo_final.exists() and arquivo_final.stat().st_size > 1000:
+                if quer_json():
+                    return jsonify({"ok": True, "cached": True, "arquivo": arquivo_final.name, "segundos": round(time.time() - started, 2)})
+                return send_file(str(arquivo_final), mimetype="audio/mpeg", conditional=True, max_age=31536000)
 
-            arquivos_partes.append(arq.name)
-            time.sleep(1.8)
+            tmp_final = str(TMP_DIR / f"{hash_nome}.{os.getpid()}.tmp.mp3")
+            print(f"GERANDO {versao} {livro} {capitulo}: {len(texto_limpo)} chars, {len(partes)} partes", flush=True)
 
+            for idx, parte in enumerate(partes, start=1):
+                tmp = tempfile.NamedTemporaryFile(dir=str(TMP_DIR), suffix=f".p{idx}.mp3", delete=False)
+                tmp.close()
+                asyncio.run(gerar_com_retry(parte, voz, tmp.name, rate, pitch))
+                arquivos_partes.append(tmp.name)
+                time.sleep(0.7)
 
-unir_mp3(arquivos_partes, arquivo_final)
+            unir_mp3(arquivos_partes, tmp_final)
+            arquivos_partes.clear()
 
-        return send_file(arquivo_final, mimetype="audio/mpeg")
+            if not os.path.exists(tmp_final) or os.path.getsize(tmp_final) <= 1000:
+                raise RuntimeError("MP3 final não foi gerado corretamente")
+
+            os.replace(tmp_final, arquivo_final)
+
+        if quer_json():
+            return jsonify({"ok": True, "cached": False, "arquivo": arquivo_final.name, "partes": len(partes), "segundos": round(time.time() - started, 2)})
+        return send_file(str(arquivo_final), mimetype="audio/mpeg", conditional=True, max_age=31536000)
 
     except Exception as e:
-        return jsonify({
-            "ok": False,
-            "erro": str(e)
-        }), 500
+        app.logger.exception("Falha no /tts")
+        return jsonify({"ok": False, "erro": str(e)}), 500
 
     finally:
         for arq in arquivos_partes:
@@ -255,12 +297,7 @@ unir_mp3(arquivos_partes, arquivo_final)
             except Exception:
                 pass
 
-        try:
-            if unido and os.path.exists(unido):
-                os.remove(unido)
-        except Exception:
-            pass
-
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=10000)
+    port = int(os.environ.get("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port)

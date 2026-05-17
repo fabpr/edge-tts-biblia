@@ -1,4 +1,4 @@
-flask
-edge-tts
-gunicorn
-imageio-ffmpeg
+flask>=3.0.0
+edge-tts>=7.0.0
+gunicorn>=22.0.0
+imageio-ffmpeg>=0.5.1
