@@ -49,22 +49,27 @@ jobs:
           print('bytes=', len(r.content))
           PY
 
-      - name: Linkar referências
+      - name: Linkar e validar referências
         id: processar
         run: |
-          python edge-tts-server/tools/linkar_pdf_referencias.py entrada.pdf saida-linkada.pdf --trecho-url "${{ inputs.trecho_url }}"
+          python edge-tts-server/tools/linkar_pdf_referencias.py entrada.pdf saida-linkada.pdf             --trecho-url "${{ inputs.trecho_url }}"             --report-json relatorio.json
+          echo "Relatório:"
+          python -m json.tool relatorio.json | head -200
 
-      - name: Devolver PDF ao site
+      - name: Devolver PDF e relatório ao site
         if: success()
         run: |
           python - <<'PY'
           import requests
           url = "${{ inputs.callback_url }}"
+          with open('relatorio.json', 'r', encoding='utf-8') as rf:
+              relatorio = rf.read()
           data = {
               'secret': '${{ secrets.LINKAR_CALLBACK_SECRET }}',
               'job_id': '${{ inputs.job_id }}',
               'status': 'done',
-              'message': 'PDF processado pelo GitHub Actions.'
+              'message': 'PDF processado e referências validadas.',
+              'relatorio': relatorio,
           }
           with open('saida-linkada.pdf', 'rb') as f:
               files = {'arquivo': ('saida-linkada.pdf', f, 'application/pdf')}
