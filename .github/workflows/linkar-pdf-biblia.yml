@@ -52,7 +52,7 @@ jobs:
       - name: Linkar referências
         id: processar
         run: |
-          python tools/linkar_pdf_referencias.py entrada.pdf saida-linkada.pdf --trecho-url "${{ inputs.trecho_url }}"
+          python edge-tts-server/tools/linkar_pdf_referencias.py entrada.pdf saida-linkada.pdf --trecho-url "${{ inputs.trecho_url }}"
 
       - name: Devolver PDF ao site
         if: success()
