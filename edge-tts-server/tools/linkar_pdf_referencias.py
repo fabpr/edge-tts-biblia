@@ -1358,6 +1358,8 @@ def norm_key(s: str) -> str:
     s = sem_acentos(s).lower()
     s = s.replace("_", " ")
     s = re.sub(r"[.\-]", " ", s)
+    # Separa número colado do nome/sigla: "1ts" -> "1 ts", "2co" -> "2 co".
+    s = re.sub(r"(\d)(?=[a-z])", r"\1 ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
@@ -1443,7 +1445,7 @@ all_aliases = []
 for aliases in ALIASES.values():
     all_aliases.extend(aliases)
 all_aliases = sorted(set(all_aliases), key=len, reverse=True)
-BOOK_RE_PART = "|".join(re.escape(a).replace(r"\ ", r"\s+") for a in all_aliases)
+BOOK_RE_PART = "|".join(re.escape(a).replace(r"\ ", r"\s*") for a in all_aliases)
 
 REF_RE = re.compile(
     rf"(?<![\wÀ-ÿ])(?P<book>{BOOK_RE_PART})\s+"
@@ -1467,6 +1469,8 @@ def normalize_ref_display(ref: str) -> str:
     ref = re.sub(r"\s+", " ", ref.strip())
     ref = ref.replace("–", "-").replace("—", "-")
     ref = re.sub(r"\s*([:.,-])\s*", r"\1", ref)
+    # Separa número colado do livro na exibição/URL: "1Ts 5:12" -> "1 Ts 5:12".
+    ref = re.sub(r"^([1-3])(?=[A-Za-zÀ-ÿ])", r"\1 ", ref)
     return ref
 
 
