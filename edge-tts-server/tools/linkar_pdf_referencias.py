@@ -1380,7 +1380,7 @@ ALIASES = {
     "Esdras": ["Esdras", "Ed"],
     "Neemias": ["Neemias", "Ne"],
     "Ester": ["Ester", "Et"],
-    "Jó": ["Jó", "Jó", "Job"],
+    "Jó": ["Jó", "Jó", "Job"],
     "Salmos": ["Salmos", "Salmo", "Sl", "Sal"],
     "Provérbios": ["Provérbios", "Proverbios", "Pv", "Prov"],
     "Eclesiastes": ["Eclesiastes", "Ec"],
@@ -1455,17 +1455,12 @@ REF_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 
-# Observação importante:
-# A versão anterior procurava também qualquer palavra iniciada por maiúscula seguida
-# de padrão numérico, como "Escrituras 2.2" ou "Pastoral 2.3", para registrar
-# "possível referência com livro não reconhecido". Em apostilas e documentos
-# didáticos isso gera muitos falsos positivos, porque tópicos numerados parecem
-# referência bíblica.
-#
-# Regra atual: somente tentamos validar/linkar quando o livro bate com um nome
-# bíblico ou abreviação conhecida em ALIASES/REF_RE. Nomes divergentes ou palavras
-# comuns seguidas de numeração são ignorados, não entram no relatório e não contam
-# como inconsistência.
+# Candidatos com "cara" de referência, mas cujo livro não está no dicionário.
+POSSIBLE_REF_RE = re.compile(
+    r"(?<![\wÀ-ÿ])(?P<book>(?:[1-3IVX]{1,4}\s*)?[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-Za-zÁ-ÿ.]{1,22})\s+"
+    r"(?P<chapter>\d{1,3})\s*[:.]\s*(?P<verse>\d{1,3})(?:\s*[-–—]\s*\d{1,3})?",
+    re.UNICODE,
+)
 
 
 def normalize_ref_display(ref: str) -> str:
@@ -1565,6 +1560,38 @@ def spans_overlap(a, b):
     return max(a[0], b[0]) < min(a[1], b[1])
 
 
+def merge_line_rects(rects):
+    """
+    O search_for pode devolver a mesma referência em vários retângulos
+    (ex.: "1", "Timóteo", "5:17-18" desenhados como blocos separados).
+    Aqui fundimos os retângulos que estão na mesma linha e adjacentes
+    num único retângulo, para gerar UM link por ocorrência.
+    Ocorrências distintas (linhas diferentes ou muito distantes) continuam
+    separadas.
+    """
+    groups = []
+    for r in sorted(rects, key=lambda r: (round(r.y0, 1), r.x0)):
+        colocou = False
+        for g in groups:
+            gr = g[-1]
+            sobrepos_vert = min(r.y1, gr.y1) - max(r.y0, gr.y0)
+            mesma_linha = sobrepos_vert > 0.5 * min(r.height, gr.height)
+            folga = r.x0 - gr.x1  # espaço horizontal entre um bloco e o próximo
+            if mesma_linha and -3 <= folga <= 0.6 * gr.height:
+                g.append(r)
+                colocou = True
+                break
+        if not colocou:
+            groups.append([r])
+    return [
+        fitz.Rect(
+            min(x.x0 for x in g), min(x.y0 for x in g),
+            max(x.x1 for x in g), max(x.y1 for x in g),
+        )
+        for g in groups
+    ]
+
+
 def link_pdf(input_pdf: str, output_pdf: str, trecho_url: str):
     doc = fitz.open(input_pdf)
     report_items = []
@@ -1614,7 +1641,7 @@ def link_pdf(input_pdf: str, output_pdf: str, trecho_url: str):
                 rects = page.search_for(ref.replace(".", ":"))
 
             url = trecho_url + "?" + urlencode({"ref": ref})
-            for rect in rects:
+            for rect in merge_line_rects(rects):
                 page.insert_link({"kind": fitz.LINK_URI, "from": rect, "uri": url})
                 total_links += 1
 
@@ -1623,10 +1650,18 @@ def link_pdf(input_pdf: str, output_pdf: str, trecho_url: str):
             key = (ref, page_index, ok, msg)
             seen_global[key] = seen_global.get(key, 0) + 1
 
-        # Não procuramos livros desconhecidos.
-        # Isso evita falsos positivos em tópicos numerados, por exemplo:
-        # "Escrituras 2.2", "Membresia 2.4", "Pastoral 2.3", "Cristo.1.2".
-        # Apenas referências com livro bíblico/abreviação reconhecida são validadas.
+        # Candidatos com livro desconhecido.
+        for sm in POSSIBLE_REF_RE.finditer(text):
+            if any(spans_overlap(sm.span(), sp) for sp in ref_spans):
+                continue
+            book_guess = sm.group("book")
+            # Evita muitos falsos positivos de palavras comuns longas.
+            if canonical_book(book_guess):
+                continue
+            candidate = normalize_ref_display(sm.group(0))
+            key = (candidate, page_index, False, "Possível referência com livro não reconhecido.")
+            seen_global[key] = seen_global.get(key, 0) + 1
+            total_invalid += 1
 
     for (ref, page, ok, msg), count in sorted(seen_global.items(), key=lambda x: (x[0][1], x[0][0].lower())):
         report_items.append({
