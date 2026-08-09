@@ -1,0 +1,89 @@
+{
+  "_leia_me": "MODELO DE ROTEIRO. Os campos entre <<...>> sao marcadores que precisam ser preenchidos com o conteudo real do site, obtido com analisar_site.py. Nao publique o video antes de substituir todos eles. Escreva a narracao SEMPRE com acentuacao correta: o edge-tts usa os acentos para pronunciar bem o portugues.",
+
+  "titulo": "Conhecendo o nosso site",
+  "voz": "pt-BR-AntonioNeural",
+  "velocidade": "+0%",
+  "resolucao": [1920, 1080],
+  "fps": 30,
+
+  "marca": {
+    "nome": "<<NOME DA IGREJA>>",
+    "site": "www.adesperanca.com.br",
+    "fundo": "#0B2545",
+    "fundo2": "#134074",
+    "destaque": "#F4A261",
+    "texto": "#FFFFFF",
+    "texto_suave": "#C9D6E5"
+  },
+
+  "cenas": [
+    {
+      "id": "abertura",
+      "layout": "capa",
+      "titulo": "Conhecendo o nosso site",
+      "subtitulo": "www.adesperanca.com.br",
+      "narracao": "Olá! Que alegria ter você aqui. Nos próximos minutos vou apresentar o site da nossa igreja, mostrar o que você encontra em cada área e como usar cada recurso no dia a dia."
+    },
+    {
+      "id": "como-acessar",
+      "layout": "topicos",
+      "titulo": "Como acessar",
+      "topicos": [
+        "Digite www.adesperanca.com.br no navegador",
+        "Funciona no computador, no tablet e no celular",
+        "Não é preciso instalar nenhum aplicativo"
+      ],
+      "imagem": "midia/home.png",
+      "narracao": "Para começar, basta abrir o navegador do seu celular ou computador e digitar: w w w ponto adesperança ponto com ponto br. O site se adapta ao tamanho da tela, então a experiência é a mesma no computador e no celular. E não é preciso instalar nenhum aplicativo."
+    },
+    {
+      "id": "menu",
+      "layout": "captura",
+      "titulo": "O menu principal",
+      "imagem": "midia/home.png",
+      "narracao": "<<Descreva aqui os itens reais do menu, na ordem em que aparecem no site. Use a seção 'links_internos' do relatório gerado pelo analisar_site.py.>>"
+    },
+    {
+      "id": "secao-1",
+      "layout": "topicos",
+      "titulo": "<<NOME DA SEÇÃO 1>>",
+      "topicos": [
+        "<<Funcionalidade ou informação 1>>",
+        "<<Funcionalidade ou informação 2>>",
+        "<<Funcionalidade ou informação 3>>"
+      ],
+      "imagem": "midia/<<captura-1>>.png",
+      "narracao": "<<Explique, em linguagem simples, o que o membro encontra nesta área e como ela ajuda no dia a dia da igreja.>>"
+    },
+    {
+      "id": "secao-2",
+      "layout": "topicos",
+      "titulo": "<<NOME DA SEÇÃO 2>>",
+      "topicos": [
+        "<<Funcionalidade ou informação 1>>",
+        "<<Funcionalidade ou informação 2>>"
+      ],
+      "imagem": "midia/<<captura-2>>.png",
+      "narracao": "<<Explique esta área do site.>>"
+    },
+    {
+      "id": "contato",
+      "layout": "topicos",
+      "titulo": "Fale com a igreja",
+      "topicos": [
+        "<<Canais reais de contato encontrados no site>>",
+        "<<Endereço e horários, se houver no site>>"
+      ],
+      "imagem": "midia/<<captura-contato>>.png",
+      "narracao": "<<Descreva os canais de contato disponíveis no site, conforme o inventário.>>"
+    },
+    {
+      "id": "encerramento",
+      "layout": "capa",
+      "titulo": "Visite, explore e compartilhe",
+      "subtitulo": "www.adesperanca.com.br",
+      "narracao": "O site foi feito pensando em você e em quem ainda vai nos conhecer. Visite, explore com calma e compartilhe o endereço com amigos e familiares. Até breve, e que Deus abençoe você."
+    }
+  ]
+}

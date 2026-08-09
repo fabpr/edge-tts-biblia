@@ -1,0 +1,4 @@
+edge-tts>=7.0.0
+imageio-ffmpeg>=0.5.1
+Pillow>=10.0.0
+playwright>=1.44.0

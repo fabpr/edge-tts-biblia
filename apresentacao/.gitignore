@@ -1,0 +1,9 @@
+# Artefatos gerados localmente
+roteiro.json
+analise.json
+analise.md
+midia/
+slides/
+*.mp4
+*.mp3
+*.srt
